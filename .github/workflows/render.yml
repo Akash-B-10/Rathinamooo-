@@ -1,4 +1,4 @@
-name: Render Rathinamo Minecraft Blender Cycles
+name: Render Rathinamo Minecraft Glow V3
 
 on:
   workflow_dispatch:
@@ -13,9 +13,9 @@ on:
           - auto_8_scenes
           - custom_blend_farm
       quality:
-        description: "fast_preview = ~3 min test | cinema_1080 = full Cycles 1080p | ultra_1080 = max quality"
+        description: "fast_preview = ~3 min test | cinema_1080 = fast crisp 1080p (~15-22m) | ultra_1080 = max samples"
         required: true
-        default: "cinema_1080"
+        default: "fast_preview"
         type: choice
         options:
           - fast_preview
@@ -32,9 +32,9 @@ on:
 
 jobs:
   render-parallel:
-    name: Render Slot ${{ matrix.slot }}
+    name: Render Slot \${{ matrix.slot }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -46,30 +46,14 @@ jobs:
         shell: bash
         run: |
           if [ "${{ inputs.mode }}" = "preview_5sec_cycles" ] && [ "${{ matrix.slot }}" != "1" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "skip=true" >> "\$GITHUB_OUTPUT"
           else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "\$GITHUB_OUTPUT"
           fi
 
       - name: Checkout repository
         if: steps.guard.outputs.skip != 'true'
         uses: actions/checkout@v4
-
-      - name: Auto-unzip project archive if uploaded as ZIP
-        if: steps.guard.outputs.skip != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f "scripts/render_scene.py" ]; then
-            ZIP_FILE=$(find . -maxdepth 1 -name '*.zip' | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Extracting $ZIP_FILE..."
-              unzip -o "$ZIP_FILE" -x ".github/*" -d .
-            fi
-          fi
-          test -f "scripts/render_scene.py"
-          test -f "lyrics.json"
-          test -f "config.json"
 
       - name: Install headless Blender 4.2 system libraries & fonts
         if: steps.guard.outputs.skip != 'true'
@@ -82,142 +66,36 @@ jobs:
             libgl1 libegl1 libglu1-mesa libsm6 libice6 libxkbcommon0 libgomp1 \
             fonts-dejavu-core fonts-liberation xz-utils curl unzip
 
+      - name: Auto-unzip V3 project archive if present
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE=\$(find . -maxdepth 1 -name '*glow-v3*.zip' | head -n 1 || true)
+          if [ -z "\$ZIP_FILE" ]; then
+            ZIP_FILE=\$(find . -maxdepth 1 -name '*.zip' | sort -r | head -n 1 || true)
+          fi
+          if [ -n "\$ZIP_FILE" ]; then
+            echo "Extracting \$ZIP_FILE..."
+            unzip -o "\$ZIP_FILE" -x ".github/*" -d .
+          fi
+          test -f "scripts/render_scene.py"
+          test -f "scripts/build_scenes.py"
+          test -f "lyrics.json"
+          test -f "config.json"
+
       - name: Cache Blender 4.2.0 LTS
         if: steps.guard.outputs.skip != 'true'
         id: cache-blender
         uses: actions/cache@v4
         with:
           path: ~/blender-4.2.0
-          key: blender-4.2.0-linux-x64-v2
+          key: blender-4.2.0-linux-x64-v3
 
       - name: Download Blender 4.2.0 LTS if not cached
         if: steps.guard.outputs.skip != 'true' && steps.cache-blender.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/blender-4.2.0"
-          curl -fL --retry 3 "https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz" -o /tmp/blender.tar.xz \
-            || curl -fL --retry 3 "https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz" -o /tmp/blender.tar.xz
-          tar -xf /tmp/blender.tar.xz -C "$HOME/blender-4.2.0" --strip-components=1
-          rm -f /tmp/blender.tar.xz
-          test -x "$HOME/blender-4.2.0/blender"
-
-      - name: Render Scene / Chunk with Cycles CPU + OpenImageDenoise
-        if: steps.guard.outputs.skip != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          BLENDER_BIN="$HOME/blender-4.2.0/blender"
-          "$BLENDER_BIN" --version
-          SLOT_PAD=$(printf "%02d" "${{ matrix.slot }}")
-
-          if [ "${{ inputs.mode }}" = "custom_blend_farm" ]; then
-            test -f "assets/custom_scene.blend"
-            if [ "${{ inputs.quality }}" = "fast_preview" ]; then
-              SAMPLES=12
-            elif [ "${{ inputs.quality }}" = "ultra_1080" ]; then
-              SAMPLES=48
-            else
-              SAMPLES=32
-            fi
-            "$BLENDER_BIN" --background "assets/custom_scene.blend" \
-              --python-exit-code 1 \
-              --python scripts/render_custom_blend.py -- \
-              --chunk "${{ matrix.slot }}" --total-chunks 8 --samples "$SAMPLES" \
-              --out "rendered_frames/chunk_${SLOT_PAD}"
-          else
-            MAX_SEC="0.0"
-            if [ "${{ inputs.mode }}" = "preview_5sec_cycles" ]; then
-              MAX_SEC="5.0"
-            fi
-            "$BLENDER_BIN" --background \
-              --python-exit-code 1 \
-              --python scripts/render_scene.py -- \
-              --scene "${{ matrix.slot }}" \
-              --quality "${{ inputs.quality }}" \
-              --aspect "${{ inputs.aspect_ratio }}" \
-              --max-seconds "$MAX_SEC" \
-              --out "rendered_frames/scene_${SLOT_PAD}"
-          fi
-
-      - name: Upload rendered frames & editable .blend artifact
-        if: steps.guard.outputs.skip != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: frames-slot-${{ matrix.slot }}
-          path: rendered_frames/
-          retention-days: 5
-          if-no-files-found: error
-
-  stitch-final:
-    name: Stitch Final Cinema MP4 + Audio Sync
-    needs: render-parallel
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Auto-unzip project archive if uploaded as ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f "scripts/stitch_video.py" ]; then
-            ZIP_FILE=$(find . -maxdepth 1 -name '*.zip' | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              unzip -o "$ZIP_FILE" -x ".github/*" -d .
-            fi
-          fi
-          test -f "scripts/stitch_video.py"
-
-      - name: Download rendered chunks
-        uses: actions/download-artifact@v4
-        with:
-          path: rendered_frames
-          pattern: frames-slot-*
-          merge-multiple: true
-
-      - name: Install FFmpeg
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
-
-      - name: Stitch MP4 & sync trimmed Rathinamo audio
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ inputs.quality }}" = "fast_preview" ]; then
-            FPS=12
-          else
-            FPS=24
-          fi
-          OUT_NAME="rathinamo_minecraft_final.mp4"
-          if [ "${{ inputs.mode }}" = "preview_5sec_cycles" ]; then
-            OUT_NAME="rathinamo_5sec_cycles_preview.mp4"
-          fi
-          python3 scripts/stitch_video.py \
-            --frames-root rendered_frames \
-            --fps "$FPS" \
-            --mode "${{ inputs.mode }}" \
-            --output "$OUT_NAME"
-          echo "out_file=$OUT_NAME" >> "$GITHUB_OUTPUT"
-        id: stitch
-
-      - name: Upload Final MP4 Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Rathinamo-Minecraft-Cycles-Video
-          path: ${{ steps.stitch.outputs.out_file }}
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Upload Editable Scene .blend Files
-        if: inputs.mode != 'custom_blend_farm'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Rathinamo-Editable-Blend-Scenes
-          path: rendered_frames/**/*.blend
-          retention-days: 7
-          if-no-files-found: ignore
+          mkdir -p "\$HOME/blender-4.2.0"
+          curl -fL --retry 3 "
